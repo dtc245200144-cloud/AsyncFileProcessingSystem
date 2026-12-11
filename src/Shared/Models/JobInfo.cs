@@ -1,3 +1,4 @@
+
 using System;
 
 namespace Shared.Models;
@@ -5,6 +6,8 @@ namespace Shared.Models;
 public class JobInfo
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+
+    public Guid FileId { get; set; }
 
     public string OriginalFileName { get; set; } = string.Empty;
 
