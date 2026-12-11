@@ -1,0 +1,311 @@
+﻿
+using System.Text.Json.Serialization;
+using FileAPI.Hubs;
+using FileAPI.Models;
+using FileAPI.Services;
+using Microsoft.AspNetCore.SignalR;
+using Shared.Models;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Cau hinh JSON
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.Converters.Add(
+        new JsonStringEnumConverter()
+    );
+});
+
+// Dang ky cac dich vu
+builder.Services.AddSingleton<InMemoryStore>();
+
+// Dang ky SignalR
+builder.Services.AddSignalR();
+
+var app = builder.Build();
+
+// Thu muc luu file
+var uploadFolder = Path.Combine(
+    app.Environment.ContentRootPath,
+    "uploads"
+);
+
+Directory.CreateDirectory(uploadFolder);
+
+// Kiem tra Server
+app.MapGet("/", () =>
+{
+    return Results.Ok(new
+    {
+        message = "File API dang hoat dong"
+    });
+});
+
+// ========================================
+// 1. POST /files
+// Upload file
+// ========================================
+
+app.MapPost("/files", async (
+    HttpRequest request,
+    InMemoryStore store) =>
+{
+    if (!request.HasFormContentType)
+    {
+        return Results.BadRequest(new
+        {
+            message = "Yeu cau multipart/form-data"
+        });
+    }
+
+    var form = await request.ReadFormAsync();
+    var file = form.Files.GetFile("file");
+
+    if (file == null || file.Length == 0)
+    {
+        return Results.BadRequest(new
+        {
+            message = "File khong hop le"
+        });
+    }
+
+    const long maxFileSize = 20 * 1024 * 1024;
+
+    if (file.Length > maxFileSize)
+    {
+        return Results.BadRequest(new
+        {
+            message = "File vuot qua 20 MB"
+        });
+    }
+
+    var originalFileName = Path.GetFileName(file.FileName);
+    var fileId = Guid.NewGuid();
+    var extension = Path.GetExtension(originalFileName);
+
+    var storedFileName = $"{fileId:N}{extension}";
+    var fullPath = Path.Combine(uploadFolder, storedFileName);
+
+    await using (var stream = System.IO.File.Create(fullPath))
+    {
+        await file.CopyToAsync(stream);
+    }
+
+    var uploadedFile = new UploadedFileInfo
+    {
+        Id = fileId,
+        OriginalFileName = originalFileName,
+        StoredFileName = storedFileName,
+        ContentType = string.IsNullOrWhiteSpace(file.ContentType)
+            ? "application/octet-stream"
+            : file.ContentType,
+        SizeInBytes = file.Length,
+        UploadedAtUtc = DateTime.UtcNow
+    };
+
+    store.AddFile(uploadedFile);
+
+    return Results.Created($"/files/{fileId}", new
+    {
+        uploadedFile.Id,
+        uploadedFile.OriginalFileName,
+        uploadedFile.ContentType,
+        uploadedFile.SizeInBytes
+    });
+});
+
+// ========================================
+// 2. POST /jobs
+// Tao Job va gui thong bao SignalR
+// ========================================
+
+app.MapPost("/jobs", async (
+    CreateJobRequest request,
+    InMemoryStore store,
+    IHubContext<JobHub> hub) =>
+{
+    if (request.FileId == Guid.Empty)
+    {
+        return Results.BadRequest(new
+        {
+            message = "FileId khong hop le"
+        });
+    }
+
+    if (request.ProcessingType is null ||
+        !Enum.IsDefined(typeof(ProcessingType),
+            request.ProcessingType.Value))
+    {
+        return Results.BadRequest(new
+        {
+            message = "Loai xu ly khong hop le"
+        });
+    }
+
+    var file = store.GetFile(request.FileId);
+
+    if (file == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Khong tim thay file"
+        });
+    }
+
+    var job = new JobInfo
+    {
+        Id = Guid.NewGuid(),
+        FileId = file.Id,
+        OriginalFileName = file.OriginalFileName,
+        ProcessingType = request.ProcessingType.Value,
+        Status = JobStatus.Pending,
+        CreatedAtUtc = DateTime.UtcNow
+    };
+
+    store.AddJob(job);
+
+    // Gui thong bao khi Job duoc tao
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = job.Status.ToString(),
+            Message = "Yeu cau xu ly da duoc tiep nhan",
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
+    return Results.Created($"/jobs/{job.Id}", job);
+});
+
+// ========================================
+// 3. GET /jobs/{id}
+// ========================================
+
+app.MapGet("/jobs/{id:guid}", (
+    Guid id,
+    InMemoryStore store) =>
+{
+    var job = store.GetJob(id);
+
+    if (job == null)
+    {
+        return Results.NotFound();
+    }
+
+    return Results.Ok(job);
+});
+
+// ========================================
+// 4. GET /jobs
+// ========================================
+
+app.MapGet("/jobs", (InMemoryStore store) =>
+{
+    return Results.Ok(store.GetJobs());
+});
+
+// ========================================
+// 5. GET /files/{id}/result
+// ========================================
+
+app.MapGet("/files/{id:guid}/result", (
+    Guid id,
+    InMemoryStore store) =>
+{
+    var file = store.GetFile(id);
+
+    if (file == null)
+    {
+        return Results.NotFound();
+    }
+
+    if (string.IsNullOrWhiteSpace(file.ResultPath) ||
+        !System.IO.File.Exists(file.ResultPath))
+    {
+        return Results.NotFound(new
+        {
+            message = "Ket qua chua san sang"
+        });
+    }
+
+    return Results.File(
+        file.ResultPath,
+        file.ContentType,
+        $"ket-qua-{file.OriginalFileName}"
+    );
+});
+
+// ========================================
+// 6. POST /jobs/{id}/simulate
+// Mo phong Worker de kiem thu SignalR
+// ========================================
+
+app.MapPost("/jobs/{id:guid}/simulate", async (
+    Guid id,
+    InMemoryStore store,
+    IHubContext<JobHub> hub) =>
+{
+    var job = store.GetJob(id);
+
+    if (job == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Khong tim thay Job"
+        });
+    }
+
+    if (job.Status != JobStatus.Pending)
+    {
+        return Results.Conflict(new
+        {
+            message = "Job khong o trang thai Pending"
+        });
+    }
+
+    // Chuyen sang Processing
+    job = store.UpdateJobStatus(id, JobStatus.Processing)!;
+
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = "Processing",
+            Message = "Tep dang duoc xu ly",
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
+    // Gia lap thoi gian xu ly
+    await Task.Delay(2000);
+
+    // Chuyen sang Completed
+    job = store.UpdateJobStatus(id, JobStatus.Completed)!;
+
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = "Completed",
+            Message = "Xu ly tep thanh cong",
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
+    return Results.Ok(job);
+});
+
+// ========================================
+// SIGNALR HUB
+// ========================================
+
+app.MapHub<JobHub>("/jobHub");
+
+app.Run();

@@ -1,12 +1,14 @@
 
 using System.Text.Json.Serialization;
+using FileAPI.Hubs;
 using FileAPI.Models;
 using FileAPI.Services;
+using Microsoft.AspNetCore.SignalR;
 using Shared.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Chuyển Enum thành chuỗi khi nhận và trả JSON
+// Chuyen Enum thanh chuoi khi nhan va tra JSON
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.Converters.Add(
@@ -14,12 +16,15 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     );
 });
 
-// Đăng ký Service
+// Dang ky Service
 builder.Services.AddSingleton<InMemoryStore>();
+
+// DANG KY SIGNALR
+builder.Services.AddSignalR();
 
 var app = builder.Build();
 
-// Tạo thư mục lưu file
+// Tao thu muc luu file
 var uploadFolder = Path.Combine(
     app.Environment.ContentRootPath,
     "uploads"
@@ -27,7 +32,7 @@ var uploadFolder = Path.Combine(
 
 Directory.CreateDirectory(uploadFolder);
 
-// API kiểm tra Server
+// API kiem tra Server
 app.MapGet("/", () =>
 {
     return Results.Ok(new
@@ -36,8 +41,11 @@ app.MapGet("/", () =>
     });
 });
 
+// ========================================
 // 1. POST /files
 // Upload file
+// ========================================
+
 app.MapPost("/files", async (
     HttpRequest request,
     InMemoryStore store) =>
@@ -110,11 +118,15 @@ app.MapPost("/files", async (
     });
 });
 
+// ========================================
 // 2. POST /jobs
-// Tạo công việc xử lý
-app.MapPost("/jobs", (
+// Tao Job va gui thong bao SignalR
+// ========================================
+
+app.MapPost("/jobs", async (
     CreateJobRequest request,
-    InMemoryStore store) =>
+    InMemoryStore store,
+    IHubContext<JobHub> hub) =>
 {
     if (request.FileId == Guid.Empty)
     {
@@ -125,7 +137,8 @@ app.MapPost("/jobs", (
     }
 
     if (request.ProcessingType is null ||
-        !Enum.IsDefined(typeof(ProcessingType), request.ProcessingType.Value))
+        !Enum.IsDefined(typeof(ProcessingType),
+            request.ProcessingType.Value))
     {
         return Results.BadRequest(new
         {
@@ -155,11 +168,27 @@ app.MapPost("/jobs", (
 
     store.AddJob(job);
 
+    // Gui thong bao Job vua duoc tao
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = "Pending",
+            Message = "Yeu cau xu ly da duoc tiep nhan",
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
     return Results.Created($"/jobs/{job.Id}", job);
 });
 
+// ========================================
 // 3. GET /jobs/{id}
 // Tra cuu Job theo ID
+// ========================================
+
 app.MapGet("/jobs/{id:guid}", (
     Guid id,
     InMemoryStore store) =>
@@ -177,15 +206,21 @@ app.MapGet("/jobs/{id:guid}", (
     return Results.Ok(job);
 });
 
+// ========================================
 // 4. GET /jobs
 // Lay danh sach Job
+// ========================================
+
 app.MapGet("/jobs", (InMemoryStore store) =>
 {
     return Results.Ok(store.GetJobs());
 });
 
+// ========================================
 // 5. GET /files/{id}/result
 // Lay file ket qua
+// ========================================
+
 app.MapGet("/files/{id:guid}/result", (
     Guid id,
     InMemoryStore store) =>
@@ -215,5 +250,83 @@ app.MapGet("/files/{id:guid}/result", (
         $"ket-qua-{file.OriginalFileName}"
     );
 });
+
+// ========================================
+// 6. POST /jobs/{id}/simulate
+// Mo phong Worker thay doi trang thai Job
+// ========================================
+
+app.MapPost("/jobs/{id:guid}/simulate", async (
+    Guid id,
+    InMemoryStore store,
+    IHubContext<JobHub> hub) =>
+{
+    var job = store.GetJob(id);
+
+    if (job == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Khong tim thay Job."
+        });
+    }
+
+    if (job.Status != JobStatus.Pending)
+    {
+        return Results.Conflict(new
+        {
+            message = "Job khong o trang thai Pending."
+        });
+    }
+
+    // Chuyen sang Processing
+    job = store.UpdateJobStatus(
+        id,
+        JobStatus.Processing
+    )!;
+
+    // Gui thong bao Processing
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = "Processing",
+            Message = "Tep dang duoc xu ly",
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
+    // Gia lap qua trinh xu ly trong 2 giay
+    await Task.Delay(2000);
+
+    // Chuyen sang Completed
+    job = store.UpdateJobStatus(
+        id,
+        JobStatus.Completed
+    )!;
+
+    // Gui thong bao Completed
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = "Completed",
+            Message = "Xu ly tep thanh cong",
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
+    return Results.Ok(job);
+});
+
+// ========================================
+// 7. SIGNALR HUB
+// ========================================
+
+app.MapHub<JobHub>("/jobHub");
 
 app.Run();
