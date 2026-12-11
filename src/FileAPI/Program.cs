@@ -1,4 +1,4 @@
-
+using FileAPI.GraphQL;
 using System.Text.Json.Serialization;
 using FileAPI.Hubs;
 using FileAPI.Models;
@@ -18,6 +18,9 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 // Dang ky Service
 builder.Services.AddSingleton<InMemoryStore>();
+// Dang ky GraphQL Server
+builder.AddGraphQL()
+    .AddQueryType<JobQueries>();
 
 // DANG KY SIGNALR
 builder.Services.AddSignalR();
@@ -25,7 +28,7 @@ builder.Services.AddSignalR();
 var app = builder.Build();
 
 // Tao thu muc luu file
-var uploadFolder = Path.Combine(
+var uploadFolder = System.IO.Path.Combine(
     app.Environment.ContentRootPath,
     "uploads"
 );
@@ -79,15 +82,15 @@ app.MapPost("/files", async (
         });
     }
 
-    var originalFileName = Path.GetFileName(file.FileName);
+    var originalFileName = System.IO.Path.GetFileName(file.FileName);
 
     var fileId = Guid.NewGuid();
 
-    var extension = Path.GetExtension(originalFileName);
+    var extension = System.IO.Path.GetExtension(originalFileName);
 
     var storedFileName = $"{fileId:N}{extension}";
 
-    var fullPath = Path.Combine(uploadFolder, storedFileName);
+    var fullPath = System.IO.Path.Combine(uploadFolder, storedFileName);
 
     await using (var stream = System.IO.File.Create(fullPath))
     {
@@ -328,5 +331,6 @@ app.MapPost("/jobs/{id:guid}/simulate", async (
 // ========================================
 
 app.MapHub<JobHub>("/jobHub");
+app.MapGraphQL();
 
 app.Run();
