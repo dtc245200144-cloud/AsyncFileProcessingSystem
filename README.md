@@ -34,14 +34,14 @@ Client -> File API -> RabbitMQ -> Processing Worker
 ## 5. Tiến độ thực hiện
 
 - [x] Tuần 1: Phân tích đề tài và tạo cấu trúc dự án.
-- [ ] Tuần 2: RESTful API.
-- [ ] Tuần 3: SignalR.
-- [ ] Tuần 4: GraphQL.
-- [ ] Tuần 5: gRPC.
-- [ ] Tuần 6: RabbitMQ.
-- [ ] Tuần 7: Pub-Sub và Event-Based.
-- [ ] Tuần 8: Triển khai hệ thống.
-- [ ] Tuần 9: Hoàn thiện và báo cáo.
+- [x] Tuần 2: RESTful API.
+- [x] Tuần 3: SignalR.
+- [x] Tuần 4: GraphQL.
+- [x] Tuần 5: gRPC.
+- [x] Tuần 6: RabbitMQ.
+- [x] Tuần 7: Pub-Sub và Event-Based.
+- [x] Tuần 8: Triển khai hệ thống.
+- [x] Tuần 9: Hoàn thiện và báo cáo.
 
 ## 6. Hướng dẫn chạy
 
