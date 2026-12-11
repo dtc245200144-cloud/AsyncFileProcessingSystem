@@ -1,0 +1,44 @@
+
+syntax = "proto3";
+
+option csharp_namespace = "GrpcService";
+
+package fileprocessing;
+
+// Dinh nghia cac dich vu gRPC
+service FileProcessing {
+
+    // Lay thong tin dich vu
+    rpc GetServiceInfo (EmptyRequest)
+        returns (ServiceInfoReply);
+
+    // Tiep nhan yeu cau xu ly tep
+    rpc ValidateProcessing (ValidateProcessingRequest)
+        returns (ValidateProcessingReply);
+}
+
+// Yeu cau rong
+message EmptyRequest {
+}
+
+// Phan hoi thong tin dich vu
+message ServiceInfoReply {
+    string service_name = 1;
+    string version = 2;
+    string message = 3;
+}
+
+// Yeu cau xu ly tep
+message ValidateProcessingRequest {
+    string file_name = 1;
+    string processing_type = 2;
+}
+
+// Ket qua kiem tra
+message ValidateProcessingReply {
+    bool accepted = 1;
+    string message = 2;
+    string request_id = 3;
+    string file_name = 4;
+    string processing_type = 5;
+}
