@@ -18,6 +18,12 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 
 // Dang ky Service
 builder.Services.AddSingleton<InMemoryStore>();
+// Dang ky RabbitMQ Producer
+builder.Services.AddSingleton<RabbitMqPublisher>();
+
+builder.Services.AddHostedService(
+    provider => provider.GetRequiredService<RabbitMqPublisher>()
+);
 // Dang ky GraphQL Server
 builder.AddGraphQL()
     .AddQueryType<JobQueries>();
@@ -224,9 +230,9 @@ app.MapGet("/jobs", (InMemoryStore store) =>
 // Lay file ket qua
 // ========================================
 
-app.MapGet("/files/{id:guid}/result", (
-    Guid id,
-    InMemoryStore store) =>
+
+app.MapGet("/files/{id:guid}/result",
+    (Guid id, InMemoryStore store) =>
 {
     var file = store.GetFile(id);
 
@@ -249,10 +255,11 @@ app.MapGet("/files/{id:guid}/result", (
 
     return Results.File(
         file.ResultPath,
-        file.ContentType,
-        $"ket-qua-{file.OriginalFileName}"
+        "application/zip",
+        $"ket-qua-{file.OriginalFileName}.zip"
     );
 });
+
 
 // ========================================
 // 6. POST /jobs/{id}/simulate
@@ -332,5 +339,74 @@ app.MapPost("/jobs/{id:guid}/simulate", async (
 
 app.MapHub<JobHub>("/jobHub");
 app.MapGraphQL();
+
+// ========================================
+// API NOI BO DE WORKER CAP NHAT JOB
+// ========================================
+
+app.MapPost("/internal/jobs/{id:guid}/status", async (
+    Guid id,
+    UpdateJobStatusRequest request,
+    InMemoryStore store,
+    IHubContext<JobHub> hub) =>
+{
+    // Kiem tra trang thai
+    if (!Enum.TryParse<JobStatus>(
+        request.Status,
+        true,
+        out var status))
+    {
+        return Results.BadRequest(new
+        {
+            message = "Trang thai Job khong hop le."
+        });
+    }
+
+    // Cap nhat Job
+    var job = store.UpdateJobStatus(
+        id,
+        status,
+        request.ErrorMessage
+    );
+
+    if (job == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Khong tim thay Job."
+        });
+    }
+
+    // Cap nhat duong dan ket qua neu co
+    if (!string.IsNullOrWhiteSpace(request.ResultPath))
+    {
+        store.UpdateFileResultPath(
+            job.FileId,
+            request.ResultPath
+        );
+    }
+
+    // Gui thong bao SignalR
+    await hub.Clients.All.SendAsync(
+        "JobStatusChanged",
+        new JobStatusChangedEvent
+        {
+            JobId = job.Id,
+            FileId = job.FileId,
+            Status = status.ToString(),
+            Message = request.ErrorMessage ?? status switch
+            {
+                JobStatus.Processing => "Worker dang xu ly tep",
+                JobStatus.Completed => "Xu ly tep thanh cong",
+                JobStatus.Failed => "Xu ly tep that bai",
+                _ => "Trang thai Job da thay doi"
+            },
+            UpdatedAtUtc = DateTime.UtcNow
+        }
+    );
+
+    return Results.Ok(store.GetJob(id));
+});
+
 
 app.Run();

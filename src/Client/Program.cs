@@ -1,15 +1,13 @@
 ﻿
-
 using Microsoft.AspNetCore.SignalR.Client;
 using Shared.Models;
 using System.Text;
 using System.Text.Json;
 
-Console.WriteLine("======================================");
-Console.WriteLine(" KIEM THU SIGNALR THOI GIAN THUC");
-Console.WriteLine("======================================");
+Console.WriteLine("========================================");
+Console.WriteLine(" KIEM THU RABBITMQ - HE THONG XU LY TEP");
+Console.WriteLine("========================================");
 
-// Dia chi Server
 const string baseUrl = "http://localhost:5080";
 
 using var httpClient = new HttpClient
@@ -17,63 +15,51 @@ using var httpClient = new HttpClient
     BaseAddress = new Uri(baseUrl)
 };
 
-// Cho phep kiem tra da nhan duoc su kien Completed
-var completedReceived = new TaskCompletionSource<bool>(
-    TaskCreationOptions.RunContinuationsAsynchronously
-);
+// Cho Client doi ket qua cuoi cung tu Worker
+var finalStatusReceived =
+    new TaskCompletionSource<JobStatusChangedEvent>(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
 
-// ======================================
-// KET NOI SIGNALR
-// ======================================
-
+// Ket noi SignalR
 await using var hub = new HubConnectionBuilder()
-    .WithUrl("http://localhost:5080/jobHub")
+    .WithUrl($"{baseUrl}/jobHub")
     .WithAutomaticReconnect()
     .Build();
 
-// Lang nghe su kien tu Server
-hub.On<JobStatusChangedEvent>("JobStatusChanged", update =>
-{
-    Console.WriteLine("\n******** THONG BAO SIGNALR ********");
-    Console.WriteLine($"Job ID: {update.JobId}");
-    Console.WriteLine($"Trang thai: {update.Status}");
-    Console.WriteLine($"Thong bao: {update.Message}");
-    Console.WriteLine($"Thoi gian: {update.UpdatedAtUtc}");
-    Console.WriteLine("***********************************");
-
-    if (update.Status == "Completed")
+// Lang nghe thong bao tu FileAPI
+hub.On<JobStatusChangedEvent>(
+    "JobStatusChanged",
+    update =>
     {
-        completedReceived.TrySetResult(true);
+        Console.WriteLine("\n******** THONG BAO ********");
+        Console.WriteLine($"Job ID: {update.JobId}");
+        Console.WriteLine($"Trang thai: {update.Status}");
+        Console.WriteLine($"Thong bao: {update.Message}");
+        Console.WriteLine("***************************");
+
+        if (update.Status is "Completed" or "Failed")
+        {
+            finalStatusReceived.TrySetResult(update);
+        }
     }
-});
-
-// Thong bao khi mat ket noi va ket noi lai
-hub.Reconnecting += error =>
-{
-    Console.WriteLine("SignalR dang ket noi lai...");
-    return Task.CompletedTask;
-};
-
-hub.Reconnected += connectionId =>
-{
-    Console.WriteLine("SignalR da ket noi lai!");
-    return Task.CompletedTask;
-};
+);
 
 try
 {
     // 1. Ket noi SignalR
-    Console.WriteLine("\n[1] Dang ket noi SignalR...");
+    Console.WriteLine("\n[1] Ket noi SignalR...");
 
     await hub.StartAsync();
 
-    Console.WriteLine("Da ket noi SignalR thanh cong!");
+    Console.WriteLine("SignalR ket noi thanh cong!");
 
     // 2. Tao tep kiem thu
     Console.WriteLine("\n[2] Tao tep kiem thu...");
 
     byte[] fileBytes = Encoding.UTF8.GetBytes(
-        "Day la tep kiem thu SignalR."
+        "Day la tep kiem thu RabbitMQ.\n" +
+        "He thong se tiep nhan va nen tep nay thanh ZIP."
     );
 
     using var form = new MultipartFormDataContent();
@@ -81,21 +67,22 @@ try
     using var fileContent = new ByteArrayContent(fileBytes);
 
     fileContent.Headers.ContentType =
-        new System.Net.Http.Headers.MediaTypeHeaderValue("text/plain");
+        new System.Net.Http.Headers.MediaTypeHeaderValue(
+            "text/plain"
+        );
 
-    form.Add(fileContent, "file", "tep-signalr.txt");
+    form.Add(fileContent, "file", "tep-rabbitmq.txt");
 
     // 3. Upload file
     Console.WriteLine("\n[3] Upload file...");
 
     using var uploadResponse = await httpClient.PostAsync(
-        "/files", form
+        "/files",
+        form
     );
 
     var uploadResult =
         await uploadResponse.Content.ReadAsStringAsync();
-
-    Console.WriteLine(uploadResult);
 
     uploadResponse.EnsureSuccessStatusCode();
 
@@ -104,15 +91,16 @@ try
     Guid fileId = uploadJson.RootElement
         .GetProperty("id").GetGuid();
 
+    Console.WriteLine($"Upload thanh cong!");
     Console.WriteLine($"File ID: {fileId}");
 
-    // 4. Tao Job
-    Console.WriteLine("\n[4] Tao Job...");
+    // 4. Tao Job va gui vao RabbitMQ
+    Console.WriteLine("\n[4] Gui yeu cau xu ly Job...");
 
     var jobRequest = JsonSerializer.Serialize(new
     {
         fileId = fileId,
-        processingType = "Compress"
+        processingType = "Delete"
     });
 
     using var jobContent = new StringContent(
@@ -122,12 +110,14 @@ try
     );
 
     using var jobResponse = await httpClient.PostAsync(
-        "/jobs", jobContent
+        "/jobs",
+        jobContent
     );
 
     var jobResult =
         await jobResponse.Content.ReadAsStringAsync();
 
+    Console.WriteLine($"HTTP: {(int)jobResponse.StatusCode}");
     Console.WriteLine(jobResult);
 
     jobResponse.EnsureSuccessStatusCode();
@@ -139,44 +129,61 @@ try
 
     Console.WriteLine($"Job ID: {jobId}");
 
-    // 5. Gia lap Worker thay doi trang thai
-    Console.WriteLine("\n[5] Bat dau mo phong xu ly Job...");
+    Console.WriteLine("\nJob da duoc dua vao RabbitMQ.");
 
-    using var simulateResponse = await httpClient.PostAsync(
-        $"/jobs/{jobId}/simulate", null
+    // 5. Cho Worker xu ly
+    Console.WriteLine("\n[5] Dang cho Worker xu ly...");
+
+    var finalUpdate = await finalStatusReceived.Task.WaitAsync(
+        TimeSpan.FromSeconds(60)
     );
 
-    var simulateResult =
-        await simulateResponse.Content.ReadAsStringAsync();
+    Console.WriteLine($"\nTrang thai cuoi: {finalUpdate.Status}");
 
-    Console.WriteLine($"HTTP: {(int)simulateResponse.StatusCode}");
+    if (finalUpdate.Status != "Completed")
+    {
+        throw new Exception(
+            "Worker xu ly that bai: " + finalUpdate.Message
+        );
+    }
 
-    simulateResponse.EnsureSuccessStatusCode();
-
-    // 6. Cho Client nhan thong bao Completed
-    Console.WriteLine("\nDang cho thong bao SignalR...");
-
-    await completedReceived.Task.WaitAsync(
-        TimeSpan.FromSeconds(15)
-    );
-
-    // 7. Kiem tra trang thai cuoi cung
-    Console.WriteLine("\n[6] Kiem tra Job sau xu ly...");
+    // 6. Tra cuu lai Job
+    Console.WriteLine("\n[6] Tra cuu Job...");
 
     using var detailResponse = await httpClient.GetAsync(
         $"/jobs/{jobId}"
     );
 
-    Console.WriteLine(
-        await detailResponse.Content.ReadAsStringAsync()
-    );
+    var detailResult =
+        await detailResponse.Content.ReadAsStringAsync();
+
+    Console.WriteLine(detailResult);
 
     detailResponse.EnsureSuccessStatusCode();
 
-    Console.WriteLine("\n======================================");
-    Console.WriteLine(" KIEM THU SIGNALR THANH CONG!");
-    Console.WriteLine(" CLIENT DA NHAN THONG BAO THOI GIAN THUC");
-    Console.WriteLine("======================================");
+    // 7. Tai tep ZIP ket qua
+    Console.WriteLine("\n[7] Tai tep ZIP ket qua...");
+
+    using var resultResponse = await httpClient.GetAsync(
+        $"/files/{fileId}/result"
+    );
+
+    resultResponse.EnsureSuccessStatusCode();
+
+    var resultBytes =
+        await resultResponse.Content.ReadAsByteArrayAsync();
+
+    var resultName = $"ket-qua-{jobId}.zip";
+
+    await File.WriteAllBytesAsync(resultName, resultBytes);
+
+    Console.WriteLine($"Da tai ket qua: {resultName}");
+    Console.WriteLine($"Dung luong: {resultBytes.Length} bytes");
+
+    Console.WriteLine("\n========================================");
+    Console.WriteLine(" KIEM THU RABBITMQ THANH CONG!");
+    Console.WriteLine(" FILE DA DUOC WORKER NEN THANH CONG!");
+    Console.WriteLine("========================================");
 }
 catch (Exception ex)
 {
